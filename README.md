@@ -31,3 +31,11 @@ For an implicit route override, the handler must match a base route name
 (e.g. `get_one_base`) or its form without `Base` (e.g. `get_one`).
 For custom names, specify the route explicitly with
 `#[Override("getOneBase")]`.
+
+For a native controller with override metadata, construct
+`CrudRoutesFactory::from_merged(std::any::type_name::<MyController>(), options)`
+after registering the `#[CrudRoutes]` metadata, and use
+`native_routes_with_overrides`. Bind each active overriding method name to a
+typed application callback; an unbound or duplicate override fails startup
+instead of falling through to the base callback. The original
+`native_routes` API remains available for applications without that binding.

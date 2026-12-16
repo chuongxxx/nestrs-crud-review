@@ -1,4 +1,5 @@
-use std::{future::Future, sync::Arc};
+use indexmap::IndexMap;
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use nest_common::{
     HttpException, HttpRequest, HttpValue, IntoNativeResponse,
@@ -14,13 +15,75 @@ use serde_json::Value;
 
 use crate::{
     BaseRouteName, CrudActions, CrudHttpException, CrudRequestInterceptor, CrudRoutesFactory,
-    PreparedCrudRequest, QueryMap, create_crud_bad_request_exception,
+    PreparedCrudRequest, QueryMap, R, create_crud_bad_request_exception,
 };
+
+/// An override callback runs after the same native request parsing as a base route.
+pub type NativeCrudOverride = Arc<
+    dyn Fn(
+            PreparedCrudRequest,
+            Value,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl CrudRoutesFactory {
     /// Build native Nest HTTP routes from the generated CRUD metadata.
     /// Resolve authentication from trusted request extensions in `context`.
     pub fn native_routes<F, Fut, C>(&self, execute: F, context: C) -> Vec<RouteDefinition>
+    where
+        F: Fn(CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
+        C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
+    {
+        self.build_native_routes(execute, context, IndexMap::new())
+    }
+
+    /// Bind handlers registered by `#[CrudRoutes]` to the existing native route,
+    /// retaining its verb, path, request parsing and HTTP status. Construct this
+    /// factory with the fully qualified controller type name. Disabled routes
+    /// stay disabled; duplicate or unbound active overrides fail at startup.
+    pub fn native_routes_with_overrides<F, Fut, C, B>(
+        &self,
+        execute: F,
+        context: C,
+        mut bind: B,
+    ) -> Result<Vec<RouteDefinition>, String>
+    where
+        F: Fn(CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
+        C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
+        B: FnMut(&str, BaseRouteName) -> Option<NativeCrudOverride>,
+    {
+        let mut bindings = IndexMap::new();
+        for (route, handler) in R::overrides(&self.target) {
+            if !self
+                .routes_schema
+                .iter()
+                .any(|item| item.name == route && item.enable)
+            {
+                continue;
+            }
+            if bindings.contains_key(&route) {
+                return Err(format!(
+                    "Duplicate native CRUD override for {}",
+                    route.as_str()
+                ));
+            }
+            let callback = bind(&handler, route)
+                .ok_or_else(|| format!("Missing native CRUD override binding: {handler}"))?;
+            bindings.insert(route, (handler, callback));
+        }
+        Ok(self.build_native_routes(execute, context, bindings))
+    }
+
+    fn build_native_routes<F, Fut, C>(
+        &self,
+        execute: F,
+        context: C,
+        bindings: IndexMap<BaseRouteName, (String, NativeCrudOverride)>,
+    ) -> Vec<RouteDefinition>
     where
         F: Fn(CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
@@ -33,9 +96,15 @@ impl CrudRoutesFactory {
 
         self.routes_schema
             .iter()
-            .filter(|route| route.enable && !route.override_route)
+            .filter(|route| {
+                route.enable && (!route.override_route || bindings.contains_key(&route.name))
+            })
             .map(|route| {
-                let method_name = route.name.as_str().to_owned();
+                let binding = bindings.get(&route.name).cloned();
+                let method_name = binding
+                    .as_ref()
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_else(|| route.name.as_str().to_owned());
                 let action = actions[&route.name];
                 let execute = Arc::clone(&execute);
                 let context = Arc::clone(&context);
@@ -60,6 +129,7 @@ impl CrudRoutesFactory {
                         let execute = Arc::clone(&execute);
                         let options = Arc::clone(&options);
                         let auth = context(&request);
+                        let callback = binding.as_ref().map(|(_, callback)| Arc::clone(callback));
                         Box::pin(async move {
                             let prepared = (|| {
                                 let query = query_map(&request)?;
@@ -87,7 +157,11 @@ impl CrudRoutesFactory {
                                 Ok(body) => body,
                                 Err(_) => return failure(create_crud_bad_request_exception()),
                             };
-                            match execute(action, prepared, body).await {
+                            let output = match callback {
+                                Some(callback) => callback(prepared, body).await,
+                                None => execute(action, prepared, body).await,
+                            };
+                            match output {
                                 Ok(value) => from_json(value)?.into_native_response(),
                                 Err(error) => failure(error),
                             }

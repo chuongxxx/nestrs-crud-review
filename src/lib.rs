@@ -13,6 +13,8 @@ pub mod interfaces;
 pub mod module;
 #[cfg(feature = "native-http")]
 mod native_http;
+#[cfg(feature = "native-http")]
+pub use native_http::NativeCrudOverride;
 pub mod services;
 pub mod types;
 pub mod util;

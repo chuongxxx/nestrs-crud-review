@@ -212,6 +212,24 @@ impl R {
         );
     }
 
+    #[cfg(feature = "native-http")]
+    pub(crate) fn overrides(target: &str) -> Vec<(BaseRouteName, String)> {
+        METADATA
+            .read()
+            .expect("crud metadata lock poisoned")
+            .get(target)
+            .map(|target| {
+                target
+                    .handlers
+                    .iter()
+                    .filter_map(|(name, metadata)| {
+                        metadata.override_route.map(|route| (route, name.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn get_override_route(target: &str, handler: &str) -> Option<BaseRouteName> {
         Self::handler(target, handler).and_then(|handler| handler.override_route)
     }
