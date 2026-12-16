@@ -2,7 +2,7 @@
 [package]
 edition = "2024"
 name = "nestrs-crud"
-version = "0.2.0"
+version = "0.2.1"
 build = false
 exclude = [
     "target/",
@@ -46,11 +46,11 @@ name = "request_pipeline"
 path = "tests/request_pipeline.rs"
 
 [dependencies.crud-macros]
-version = "0.1.0"
+version = "0.1.1"
 package = "nestrs-crud-macros"
 
 [dependencies.crud-request]
-version = "0.2.0"
+version = "0.2.1"
 package = "nestrs-crud-request"
 
 [dependencies.indexmap]
