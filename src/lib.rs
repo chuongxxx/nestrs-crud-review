@@ -1,0 +1,31 @@
+//! Source: libs/packages/crud/src.
+//!
+//! Rust keeps the upstream module layout while replacing TypeScript decorators
+//! and reflection with explicit metadata structs and registries.
+
+pub mod constants;
+pub mod crud;
+pub mod decorators;
+pub mod enums;
+pub mod exceptions;
+pub mod interceptors;
+pub mod interfaces;
+pub mod module;
+#[cfg(feature = "native-http")]
+mod native_http;
+pub mod services;
+pub mod types;
+pub mod util;
+
+pub use constants::*;
+pub use crud::*;
+pub use crud_macros::{Crud, CrudAuth, CrudRoutes};
+pub use decorators::*;
+pub use enums::*;
+pub use exceptions::*;
+pub use interceptors::*;
+pub use interfaces::*;
+pub use module::*;
+pub use services::*;
+pub use types::*;
+pub use util::*;

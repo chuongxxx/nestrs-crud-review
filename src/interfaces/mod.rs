@@ -1,0 +1,31 @@
+//! Source: src/interfaces/index.ts.
+
+pub mod auth_options_interface;
+pub mod base_route_interface;
+pub mod create_many_dto_interface;
+pub mod crud_controller_interface;
+pub mod crud_global_config_interface;
+pub mod crud_options_interface;
+pub mod crud_request_interface;
+pub mod dto_options_interface;
+pub mod get_many_default_response_interface;
+pub mod model_options_interface;
+pub mod params_options_interface;
+pub mod query_options_interface;
+pub mod routes_options_interface;
+pub mod serialize_options_interface;
+
+pub use auth_options_interface::*;
+pub use base_route_interface::*;
+pub use create_many_dto_interface::*;
+pub use crud_controller_interface::*;
+pub use crud_global_config_interface::*;
+pub use crud_options_interface::*;
+pub use crud_request_interface::*;
+pub use dto_options_interface::*;
+pub use get_many_default_response_interface::*;
+pub use model_options_interface::*;
+pub use params_options_interface::*;
+pub use query_options_interface::*;
+pub use routes_options_interface::*;
+pub use serialize_options_interface::*;
