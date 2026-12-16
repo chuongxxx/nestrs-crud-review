@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::{
     BaseRouteName, CrudActions, CrudHttpException, CrudRequestInterceptor, CrudRoutesFactory,
-    PreparedCrudRequest, QueryMap, R, create_crud_bad_request_exception,
+    MergedCrudOptions, PreparedCrudRequest, QueryMap, R, create_crud_bad_request_exception,
 };
 
 /// An override callback runs after the same native request parsing as a base route.
@@ -28,7 +28,75 @@ pub type NativeCrudOverride = Arc<
         + Sync,
 >;
 
+/// A controller with compile-time native CRUD override bindings.
+pub trait NativeCrudController: Send + Sync + 'static {
+    /// Register the controller's override metadata before route generation.
+    fn register_native_crud_routes();
+
+    /// Return the generated callback for a handler, if it is auto-bound.
+    fn bind_native_crud_override(self: Arc<Self>, handler: &str) -> Option<NativeCrudOverride>;
+}
+
+#[doc(hidden)]
+pub use serde_json as native_crud_json;
+
+#[doc(hidden)]
+pub fn native_crud_response_error() -> CrudHttpException {
+    CrudHttpException {
+        status: 500,
+        code: "internal-server-error",
+        key: "errors.common.internal",
+        message: "Internal server error",
+    }
+}
+
 impl CrudRoutesFactory {
+    /// Build and bind all typed overrides for an already constructed controller.
+    /// Use `#[CrudRoutes(native)]` on its inherent impl. Application construction
+    /// or DI still supplies the controller, base CRUD executor and auth context.
+    pub fn native_routes_for<T, F, Fut, C>(
+        options: MergedCrudOptions,
+        controller: Arc<T>,
+        execute: F,
+        context: C,
+    ) -> Result<Vec<RouteDefinition>, String>
+    where
+        T: NativeCrudController,
+        F: Fn(CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
+        C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
+    {
+        Self::native_routes_for_with_fallback(options, controller, execute, context, |_, _| None)
+    }
+
+    /// Like `native_routes_for`, while allowing manual overrides to provide a
+    /// custom binder. The fallback is only consulted for unbound handlers.
+    pub fn native_routes_for_with_fallback<T, F, Fut, C, B>(
+        options: MergedCrudOptions,
+        controller: Arc<T>,
+        execute: F,
+        context: C,
+        mut fallback: B,
+    ) -> Result<Vec<RouteDefinition>, String>
+    where
+        T: NativeCrudController,
+        F: Fn(CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
+        C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
+        B: FnMut(&str, BaseRouteName) -> Option<NativeCrudOverride>,
+    {
+        T::register_native_crud_routes();
+        Self::from_merged(std::any::type_name::<T>(), options).native_routes_with_overrides(
+            execute,
+            context,
+            |handler, route| {
+                Arc::clone(&controller)
+                    .bind_native_crud_override(handler)
+                    .or_else(|| fallback(handler, route))
+            },
+        )
+    }
+
     /// Build native Nest HTTP routes from the generated CRUD metadata.
     /// Resolve authentication from trusted request extensions in `context`.
     pub fn native_routes<F, Fut, C>(&self, execute: F, context: C) -> Vec<RouteDefinition>

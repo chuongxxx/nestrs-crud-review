@@ -40,6 +40,35 @@ typed application callback; an unbound or duplicate override fails startup
 instead of falling through to the base callback. The original
 `native_routes` API remains available for applications without that binding.
 
+### Typed native overrides
+
+Use `#[CrudRoutes(native)]` from the matching macro release on an inherent impl.
+Then build the native routes with a single call:
+
+```rust,ignore
+let routes = CrudRoutesFactory::native_routes_for(
+    controller_options,
+    std::sync::Arc::new(controller),
+    execute_base,
+    trusted_auth_context,
+)?;
+```
+
+The controller may hold services obtained through application DI. An auto-bound
+`#[Override]` takes an async `&self` method, with optional parameters marked
+`#[ParsedRequest]` (the prepared request, or a type converted from it via
+`From`) and `#[ParsedBody]` (any serde-deserializable DTO). It returns a
+serializable value in `Result<_, CrudHttpException>`. A bad DTO returns HTTP
+400; an output serialization failure returns a generic HTTP 500. Authentication
+still comes from the trusted context callback, and the application must attach
+the controller's guards and register the returned routes.
+
+For custom bindings, use `#[ManualOverride]` alongside `#[Override]` and
+`native_routes_for_with_fallback`. The fallback runs only when building an
+active route without a generated callback. The existing
+`native_routes_with_overrides` remains available. This does not reflect or
+inject arbitrary method arguments.
+
 ## Maintainer releases
 
 The release workflow runs the same checks as pull requests. On the upstream
