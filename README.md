@@ -17,3 +17,17 @@ Core route definitions and delegates each action to an async callback. The
 callback receives the prepared request and JSON body. Request context comes
 from the application-provided callback, which can read trusted request
 extensions. Register the generated definitions with the native controller.
+
+## Verification
+
+Use Rust 1.90 or later. The native HTTP feature is verified with the published
+NestRS Core 0.2.3 and Common 0.1.3:
+
+```sh
+cargo test --locked --all-targets --features native-http
+```
+
+For an implicit route override, the handler must match a base route name
+(e.g. `get_one_base`) or its form without `Base` (e.g. `get_one`).
+For custom names, specify the route explicitly with
+`#[Override("getOneBase")]`.

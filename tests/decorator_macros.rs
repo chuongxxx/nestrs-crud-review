@@ -24,6 +24,32 @@ impl UserController {
 fn crud_macro_registers_controller_metadata() {
     R::reset();
 
+    use crud::override_route;
+    override_route("InferenceProbe", "get_many_base", None);
+    override_route("InferenceProbe", "getOne", None);
+    override_route("InferenceProbe", "unrelated_handler", None);
+    override_route(
+        "InferenceProbe",
+        "custom",
+        Some(BaseRouteName::DeleteOneBase),
+    );
+    assert_eq!(
+        R::get_override_route("InferenceProbe", "get_many_base"),
+        Some(BaseRouteName::GetManyBase)
+    );
+    assert_eq!(
+        R::get_override_route("InferenceProbe", "getOne"),
+        Some(BaseRouteName::GetOneBase)
+    );
+    assert_eq!(
+        R::get_override_route("InferenceProbe", "unrelated_handler"),
+        None
+    );
+    assert_eq!(
+        R::get_override_route("InferenceProbe", "custom"),
+        Some(BaseRouteName::DeleteOneBase)
+    );
+
     UserController::register_crud_metadata();
     UserController::register_crud_auth_metadata();
     UserController::register_crud_routes_metadata();
