@@ -23,9 +23,14 @@ pub struct CrudRoutesFactory {
 
 impl CrudRoutesFactory {
     pub fn new(target: impl Into<String>, options: CrudOptions) -> Self {
+        Self::from_merged(target, options.into())
+    }
+
+    /// Builds routes from macro-generated options without dropping configured auth.
+    pub fn from_merged(target: impl Into<String>, options: MergedCrudOptions) -> Self {
         let mut factory = Self {
             target: target.into(),
-            options: options.into(),
+            options,
             swagger_models: IndexMap::new(),
             routes_schema: Self::get_routes_schema(),
         };
