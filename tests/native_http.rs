@@ -6,7 +6,7 @@ use crud::{
     BaseRouteName, CrudActions, CrudOptions, CrudRoutesFactory, MergedCrudOptions, ModelOptions,
     ParamOption,
 };
-use nest_common::{
+use nest_core::common::{
     HttpRequest, HttpResponse, HttpValue, RouteFailure, contracts::json_value::to_json,
 };
 use nest_core::injector::instance_wrapper::ContextId;

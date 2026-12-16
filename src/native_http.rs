@@ -1,7 +1,7 @@
 use indexmap::IndexMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use nest_common::{
+use nest_core::common::{
     HttpException, HttpRequest, HttpValue, IntoNativeResponse,
     contracts::{
         interceptor::InterceptorFuture,
@@ -209,7 +209,7 @@ fn text(value: &HttpValue) -> Result<String, CrudHttpException> {
     }
 }
 
-fn failure(exception: CrudHttpException) -> Result<nest_common::Instance, String> {
+fn failure(exception: CrudHttpException) -> Result<nest_core::common::Instance, String> {
     let json = serde_json::to_value(exception).map_err(|error| error.to_string())?;
     HttpException::new(from_json(json)?, exception.status).into_native_response()
 }
