@@ -131,6 +131,13 @@ where
             CrudActions::ReplaceOne => service.replace_one(request, body).await,
             CrudActions::DeleteOne => service.delete_one(request).await,
             CrudActions::RecoverOne => service.recover_one(request).await,
+            // DeleteAll is an action metadata value, not a generated base route.
+            CrudActions::DeleteAll => Err(CrudHttpException {
+                status: 405,
+                code: "method-not-allowed",
+                key: "errors.common.methodNotAllowed",
+                message: "Method not allowed",
+            }),
         }
     })
 }
