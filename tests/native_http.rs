@@ -409,3 +409,121 @@ mod controller_resource {
         app.close().await.unwrap();
     }
 }
+
+mod service_resource {
+    use std::sync::Arc;
+    use crud::{
+        BaseRouteName, Crud, CrudController, CrudHttpException, CrudRoutes,
+        CreateManyDto, MergedCrudOptions, NativeCrudAuthContext, NativeCrudService,
+        ParamOption, ParamOptionType, PreparedCrudRequest, native_crud_service_resource,
+    };
+    use nest_common::{HttpRequest, HttpValue, contracts::json_value::{from_json, to_json}};
+    use nest_core::{Controller, Injectable, Module, NestFactory, NestFactoryOptions};
+    use serde_json::{Value, json};
+
+    struct Item;
+    struct Service;
+    #[Injectable]
+    impl Service {
+        #[Inject]
+        fn new() -> Self { Self }
+    }
+
+    impl NativeCrudService for Service {
+        async fn get_many(&self, req: PreparedCrudRequest) -> Result<Value, CrudHttpException> {
+            Ok(json!({"params":req.parsed.paramsFilter[0].value,
+                "auth":req.parsed.authPersist, "limit":req.parsed.limit}))
+        }
+        async fn get_one(&self, req: PreparedCrudRequest) -> Result<Value, CrudHttpException> {
+            Ok(json!({"id":req.parsed.paramsFilter[1].value}))
+        }
+        async fn create_one(&self, _: PreparedCrudRequest, body: Value) -> Result<Value, CrudHttpException> {
+            Ok(body)
+        }
+        async fn create_many(&self, _: PreparedCrudRequest, body: CreateManyDto<Value>) -> Result<Value, CrudHttpException> {
+            Ok(json!(body.bulk))
+        }
+        async fn update_one(&self, _: PreparedCrudRequest, body: Value) -> Result<Value, CrudHttpException> {
+            Ok(body)
+        }
+        async fn replace_one(&self, _: PreparedCrudRequest, body: Value) -> Result<Value, CrudHttpException> {
+            Ok(body)
+        }
+        async fn delete_one(&self, _: PreparedCrudRequest) -> Result<Value, CrudHttpException> {
+            Ok(Value::Null)
+        }
+        async fn recover_one(&self, _: PreparedCrudRequest) -> Result<Value, CrudHttpException> {
+            Ok(Value::Null)
+        }
+    }
+
+    #[Crud(model = Item)]
+    struct ItemsController { service: Arc<Service> }
+
+    impl CrudController<Item> for ItemsController {
+        type Service = Service;
+        fn service(&self) -> &Service { &self.service }
+    }
+
+    #[Controller(
+        path = "companies/:companyId/items",
+        crud = native_crud_service_resource::<ItemsController, Item>(ItemsController::options)
+    )]
+    impl ItemsController {
+        #[Inject]
+        fn new(service: Arc<Service>) -> Self { Self { service } }
+    }
+
+    #[CrudRoutes(native)]
+    impl ItemsController {}
+
+    impl ItemsController {
+        fn options() -> MergedCrudOptions {
+            let mut options = Self::crud_options();
+            options.params.insert("companyId".into(), ParamOption {
+                field: Some("company_id".into()),
+                param_type: Some(ParamOptionType::Number),
+                primary: false,
+                ..Default::default()
+            });
+            options.params.insert("id".into(), ParamOption::primary_number("id"));
+            options.routes.only = vec![BaseRouteName::GetManyBase, BaseRouteName::GetOneBase,
+                BaseRouteName::CreateOneBase, BaseRouteName::CreateManyBase, BaseRouteName::UpdateOneBase];
+            options.auth.persist = Some(Arc::new(|actor| json!({"tenant":actor["tenant"]})));
+            options
+        }
+    }
+
+    #[Module(providers = [Service], controllers = [ItemsController])]
+    #[derive(Default)]
+    struct ServiceModule;
+
+    fn trusted_request(method: &str, path: &str) -> HttpRequest {
+        let request = HttpRequest::new(method, path);
+        request.extensions.insert(NativeCrudAuthContext(json!({"tenant":"verified"})));
+        request
+    }
+
+    #[tokio::test]
+    async fn nested_routes_call_injected_service_without_dispatch_callback() {
+        let app = NestFactory::create(ServiceModule, NestFactoryOptions::embedded(),
+            Arc::new(nest_core::adapters::MemoryHttpAdapter)).await.unwrap();
+        let mut list = trusted_request("GET", "/companies/7/items");
+        list.query.insert("limit".into(), HttpValue::String("3".into()));
+        let response = app.dispatch(list).await.unwrap();
+        assert_eq!(response.status, Some(200));
+        assert_eq!(to_json(response.body.as_ref().unwrap().downcast_ref::<HttpValue>().unwrap()).unwrap(),
+            json!({"params":7, "auth":{"tenant":"verified"}, "limit":3}));
+        let missing = app.dispatch(HttpRequest::new("GET", "/companies/7/items")).await.unwrap();
+        assert_eq!(missing.status, Some(400));
+        let mut bulk = trusted_request("POST", "/companies/7/items/bulk");
+        bulk.body = from_json(json!({"bulk":[{"name":"a"},{"name":"b"}]})).unwrap();
+        let response = app.dispatch(bulk).await.unwrap();
+        assert_eq!(response.status, Some(201));
+        assert_eq!(to_json(response.body.as_ref().unwrap().downcast_ref::<HttpValue>().unwrap()).unwrap(),
+            json!([{"name":"a"},{"name":"b"}]));
+        let disabled = app.dispatch(trusted_request("DELETE", "/companies/7/items/1")).await.unwrap();
+        assert_eq!(disabled.status, Some(404));
+        app.close().await.unwrap();
+    }
+}
