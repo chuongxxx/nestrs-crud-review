@@ -1,5 +1,11 @@
 use indexmap::IndexMap;
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    any::{TypeId, type_name},
+    future::Future,
+    marker::PhantomData,
+    pin::Pin,
+    sync::Arc,
+};
 
 use nest_common::{
     HttpException, HttpRequest, HttpValue, IntoNativeResponse,
@@ -8,8 +14,14 @@ use nest_common::{
         json_value::{from_json, to_json},
     },
 };
-use nest_core::router::{
-    paths_explorer::RouteDefinition, router_execution_context::HandlerMetadata,
+use nest_core::{
+    ModuleRef,
+    injector::instance_wrapper::{ContextId, InjectionToken},
+    interfaces::NativeMetadataEntry,
+    router::{
+        paths_explorer::RouteDefinition,
+        router_execution_context::{HandlerMetadata, NativeHttpEnhancers},
+    },
 };
 use serde_json::Value;
 
@@ -18,15 +30,14 @@ use crate::{
     MergedCrudOptions, PreparedCrudRequest, QueryMap, R, create_crud_bad_request_exception,
 };
 
+type NativeCrudFuture = Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send>>;
+
 /// An override callback runs after the same native request parsing as a base route.
-pub type NativeCrudOverride = Arc<
-    dyn Fn(
-            PreparedCrudRequest,
-            Value,
-        ) -> Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send>>
-        + Send
-        + Sync,
->;
+pub type NativeCrudOverride =
+    Arc<dyn Fn(PreparedCrudRequest, Value) -> NativeCrudFuture + Send + Sync>;
+
+type ContextualOverride =
+    Arc<dyn Fn(ContextId, PreparedCrudRequest, Value) -> NativeCrudFuture + Send + Sync>;
 
 /// A controller with compile-time native CRUD override bindings.
 pub trait NativeCrudController: Send + Sync + 'static {
@@ -48,6 +59,118 @@ pub fn native_crud_response_error() -> CrudHttpException {
         key: "errors.common.internal",
         message: "Internal server error",
     }
+}
+
+/// Declarative resource for Nest Core's `#[Controller(crud = ...)]`.
+///
+/// Base actions run on the actual controller selected by Nest DI for the
+/// current request. Overrides on that controller use `#[CrudRoutes(native)]`.
+/// The resource adds no providers and does not construct a second controller.
+pub struct NativeCrudResource<T, F> {
+    options: fn() -> MergedCrudOptions,
+    execute: F,
+    auth_context: fn(&HttpRequest) -> Option<Value>,
+    controller: PhantomData<fn() -> T>,
+}
+
+impl<T, F, Fut> NativeCrudResource<T, F>
+where
+    T: NativeCrudController,
+    F: Fn(Arc<T>, CrudActions, PreparedCrudRequest, Value) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
+{
+    pub fn new(options: fn() -> MergedCrudOptions, execute: F) -> Self {
+        Self {
+            options,
+            execute,
+            auth_context: |_| None,
+            controller: PhantomData,
+        }
+    }
+
+    /// Read authenticated application state, normally from trusted request extensions.
+    /// Core's controller guards run before this callback. Do not trust client fields.
+    pub fn with_auth_context(mut self, auth_context: fn(&HttpRequest) -> Option<Value>) -> Self {
+        self.auth_context = auth_context;
+        self
+    }
+
+    /// Compatibility with the Core resource hook. CRUD options and overrides
+    /// live in the existing CRUD registry, not in duplicate Core metadata.
+    #[doc(hidden)]
+    pub fn metadata(&self) -> Vec<NativeMetadataEntry> {
+        Vec::new()
+    }
+
+    /// Core 0.2's resource hook cannot return a Result. Reject invalid route
+    /// declarations instead of mounting a partial or fallback router.
+    #[doc(hidden)]
+    pub fn routes(&self, module: ModuleRef, class: NativeHttpEnhancers) -> Vec<RouteDefinition> {
+        self.try_routes(module, class)
+            .unwrap_or_else(|error| panic!("Invalid CRUD resource {}: {error}", type_name::<T>()))
+    }
+
+    /// Fallible equivalent of the Core extension hook.
+    pub fn try_routes(
+        &self,
+        module: ModuleRef,
+        class: NativeHttpEnhancers,
+    ) -> Result<Vec<RouteDefinition>, String> {
+        T::register_native_crud_routes();
+        let factory = CrudRoutesFactory::from_merged(type_name::<T>(), (self.options)());
+        let bindings = factory.bind_native_overrides(|handler, _| {
+            let module = module.clone();
+            let handler = handler.to_owned();
+            let callback: ContextualOverride = Arc::new(move |context, request, body| {
+                let module = module.clone();
+                let handler = handler.clone();
+                Box::pin(async move {
+                    let controller = resolve_controller::<T>(&module, &context).await?;
+                    // Published macro overrides can only bind against an Arc<T>.
+                    // Failure must not run the base operation.
+                    let callback = controller
+                        .bind_native_crud_override(&handler)
+                        .ok_or_else(native_crud_response_error)?;
+                    callback(request, body).await
+                })
+            });
+            Some(callback)
+        })?;
+        let execute = Arc::new(self.execute.clone());
+        let mut routes = factory.build_native_routes(
+            move |context, action, request, body| {
+                let module = module.clone();
+                let execute = Arc::clone(&execute);
+                async move {
+                    let controller = resolve_controller::<T>(&module, &context).await?;
+                    execute(controller, action, request, body).await
+                }
+            },
+            self.auth_context,
+            bindings,
+        );
+        for route in &mut routes {
+            route.targetCallback.controller = Some(TypeId::of::<T>());
+            route.targetCallback.setNativeEnhancerLayers(
+                class.clone(),
+                NativeHttpEnhancers::default(),
+                &mut route.filters,
+            );
+        }
+        Ok(routes)
+    }
+}
+
+async fn resolve_controller<T: NativeCrudController>(
+    module: &ModuleRef,
+    context: &ContextId,
+) -> Result<Arc<T>, CrudHttpException> {
+    module
+        .resolveController(&InjectionToken::of::<T>(), context)
+        .await
+        .map_err(|_| native_crud_response_error())?
+        .downcast::<T>()
+        .map_err(|_| native_crud_response_error())
 }
 
 impl CrudRoutesFactory {
@@ -105,7 +228,11 @@ impl CrudRoutesFactory {
         Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
         C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
     {
-        self.build_native_routes(execute, context, IndexMap::new())
+        self.build_native_routes(
+            move |_, action, request, body| execute(action, request, body),
+            context,
+            IndexMap::new(),
+        )
     }
 
     /// Bind handlers registered by `#[CrudRoutes]` to the existing native route,
@@ -124,6 +251,24 @@ impl CrudRoutesFactory {
         C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
         B: FnMut(&str, BaseRouteName) -> Option<NativeCrudOverride>,
     {
+        let bindings = self.bind_native_overrides(|handler, route| {
+            bind(handler, route).map(|callback| {
+                let contextual: ContextualOverride =
+                    Arc::new(move |_, request, body| callback(request, body));
+                contextual
+            })
+        })?;
+        Ok(self.build_native_routes(
+            move |_, action, request, body| execute(action, request, body),
+            context,
+            bindings,
+        ))
+    }
+
+    fn bind_native_overrides(
+        &self,
+        mut bind: impl FnMut(&str, BaseRouteName) -> Option<ContextualOverride>,
+    ) -> Result<IndexMap<BaseRouteName, (String, ContextualOverride)>, String> {
         let mut bindings = IndexMap::new();
         for (route, handler) in R::overrides(&self.target) {
             if !self
@@ -143,17 +288,17 @@ impl CrudRoutesFactory {
                 .ok_or_else(|| format!("Missing native CRUD override binding: {handler}"))?;
             bindings.insert(route, (handler, callback));
         }
-        Ok(self.build_native_routes(execute, context, bindings))
+        Ok(bindings)
     }
 
     fn build_native_routes<F, Fut, C>(
         &self,
         execute: F,
         context: C,
-        bindings: IndexMap<BaseRouteName, (String, NativeCrudOverride)>,
+        bindings: IndexMap<BaseRouteName, (String, ContextualOverride)>,
     ) -> Vec<RouteDefinition>
     where
-        F: Fn(CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
+        F: Fn(ContextId, CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
         C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
     {
@@ -193,7 +338,7 @@ impl CrudRoutesFactory {
                 };
                 let mut handler = HandlerMetadata::new(
                     method_name.clone(),
-                    Arc::new(move |request, _, _, _| -> InterceptorFuture {
+                    Arc::new(move |request, _, context_id, _| -> InterceptorFuture {
                         let execute = Arc::clone(&execute);
                         let options = Arc::clone(&options);
                         let auth = context(&request);
@@ -226,8 +371,8 @@ impl CrudRoutesFactory {
                                 Err(_) => return failure(create_crud_bad_request_exception()),
                             };
                             let output = match callback {
-                                Some(callback) => callback(prepared, body).await,
-                                None => execute(action, prepared, body).await,
+                                Some(callback) => callback(context_id, prepared, body).await,
+                                None => execute(context_id, action, prepared, body).await,
                             };
                             match output {
                                 Ok(value) => from_json(value)?.into_native_response(),

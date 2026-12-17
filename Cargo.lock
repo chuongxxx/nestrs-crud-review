@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "nestrs-crud"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "indexmap",
  "nestrs-common",
@@ -679,9 +679,9 @@ dependencies = [
 
 [[package]]
 name = "nestrs-crud-macros"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "361c2d83d3c9c26251a524ac1ad20991872dc306d8c7daf89d2fff4a300ced51"
+checksum = "ca46b3257a32eb4ef09074419d3831f8eb014f50f2df0cfeb5525a5277a4bcc6"
 dependencies = [
  "proc-macro2",
  "quote",
