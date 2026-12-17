@@ -224,3 +224,188 @@ async fn high_level_native_registration_uses_fallback_only_for_manual_handlers()
         json!({"id":17})
     );
 }
+
+mod controller_resource {
+    use std::sync::Arc;
+
+    use crud::{
+        BaseRouteName, Crud, CrudActions, CrudHttpException, CrudRoutes, MergedCrudOptions,
+        NativeCrudResource, PreparedCrudRequest,
+    };
+    use nest_common::{
+        HttpRequest, HttpResponse, HttpValue,
+        contracts::{
+            guard::Guard,
+            json_value::{from_json, to_json},
+        },
+    };
+    use nest_core::{Controller, Injectable, Module, NestFactory, NestFactoryOptions};
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+
+    struct FixtureAdmission(&'static str);
+    struct GuardActor(&'static str);
+
+    fn admission_guard() -> Guard {
+        Arc::new(|context| {
+            Box::pin(async move {
+                assert_eq!(
+                    context.getClass(),
+                    Some(std::any::TypeId::of::<ItemsController>())
+                );
+                let request = context
+                    .switchToHttp()
+                    .request()
+                    .expect("HTTP guard context");
+                let Some(admission) = request.extensions.get::<FixtureAdmission>() else {
+                    return Ok(false);
+                };
+                request.extensions.insert(GuardActor(admission.0));
+                Ok(true)
+            })
+        })
+    }
+
+    fn auth_context(request: &HttpRequest) -> Option<Value> {
+        request
+            .extensions
+            .get::<GuardActor>()
+            .map(|actor| json!({"tenant": actor.0}))
+    }
+
+    struct FixtureService(&'static str);
+    #[Injectable]
+    impl FixtureService {
+        #[Inject]
+        fn new() -> Self {
+            Self("from-di")
+        }
+    }
+
+    struct ExampleModel;
+    #[derive(Deserialize)]
+    struct CreateItem {
+        name: String,
+    }
+
+    #[Crud(model = ExampleModel, limit = 10)]
+    struct ItemsController {
+        service: Arc<FixtureService>,
+        request: Arc<HttpRequest>,
+    }
+
+    #[Controller(
+        path = "fixture-items",
+        scope = REQUEST,
+        guards = [admission_guard()],
+        crud = NativeCrudResource::new(ItemsController::options, ItemsController::dispatch_base)
+            .with_auth_context(auth_context)
+    )]
+    impl ItemsController {
+        #[Inject]
+        fn new(
+            #[Inject("REQUEST")] request: Arc<HttpRequest>,
+            service: Arc<FixtureService>,
+        ) -> Self {
+            Self { service, request }
+        }
+    }
+
+    #[CrudRoutes(native)]
+    impl ItemsController {
+        #[Override("createOneBase")]
+        async fn create_item(
+            &self,
+            #[ParsedRequest] request: PreparedCrudRequest,
+            #[ParsedBody] body: CreateItem,
+        ) -> Result<Value, CrudHttpException> {
+            let actor = self
+                .request
+                .extensions
+                .get::<GuardActor>()
+                .expect("same request");
+            assert_eq!(request.parsed.authPersist, Some(json!({"tenant": actor.0})));
+            Ok(json!({"name": body.name, "tenant": actor.0, "service": self.service.0}))
+        }
+    }
+
+    impl ItemsController {
+        fn options() -> MergedCrudOptions {
+            let mut options = Self::crud_options();
+            options.routes.only = vec![BaseRouteName::GetManyBase, BaseRouteName::CreateOneBase];
+            options.auth.persist = Some(Arc::new(|actor| json!({"tenant": actor["tenant"]})));
+            options
+        }
+
+        async fn dispatch_base(
+            self: Arc<Self>,
+            action: CrudActions,
+            request: PreparedCrudRequest,
+            _body: Value,
+        ) -> Result<Value, CrudHttpException> {
+            assert_eq!(action, CrudActions::ReadAll);
+            let actor = self
+                .request
+                .extensions
+                .get::<GuardActor>()
+                .expect("same request");
+            assert_eq!(request.parsed.authPersist, Some(json!({"tenant": actor.0})));
+            Ok(json!({"limit": request.parsed.limit, "tenant": actor.0, "service": self.service.0}))
+        }
+    }
+
+    #[Module(providers = [FixtureService], controllers = [ItemsController])]
+    #[derive(Default)]
+    struct FixtureModule;
+
+    fn body(response: &HttpResponse) -> Value {
+        to_json(
+            response
+                .body
+                .as_ref()
+                .unwrap()
+                .downcast_ref::<HttpValue>()
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn public_macros_share_request_di_class_guards_and_existing_crud_pipeline() {
+        let app = NestFactory::create(
+            FixtureModule,
+            NestFactoryOptions::embedded(),
+            Arc::new(nest_core::adapters::MemoryHttpAdapter),
+        )
+        .await
+        .unwrap();
+
+        let mut list = HttpRequest::new("GET", "/fixture-items");
+        list.query
+            .insert("limit".into(), HttpValue::String("3".into()));
+        list.extensions.insert(FixtureAdmission("org-list"));
+        let listed = app.dispatch(list).await.unwrap();
+        assert_eq!(listed.status, Some(200));
+        assert_eq!(
+            body(&listed),
+            json!({"limit": 3, "tenant": "org-list", "service": "from-di"})
+        );
+
+        let mut create = HttpRequest::new("POST", "/fixture-items");
+        create.extensions.insert(FixtureAdmission("org-create"));
+        create.body = from_json(json!({"name": "Sample"})).unwrap();
+        let created = app.dispatch(create).await.unwrap();
+        assert_eq!(created.status, Some(201));
+        assert_eq!(
+            body(&created),
+            json!({"name": "Sample", "tenant": "org-create", "service": "from-di"})
+        );
+
+        let disabled = app
+            .dispatch(HttpRequest::new("POST", "/fixture-items/bulk"))
+            .await
+            .unwrap();
+        assert_eq!(disabled.status, Some(404));
+        app.close().await.unwrap();
+    }
+}

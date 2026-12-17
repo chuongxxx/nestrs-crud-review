@@ -40,6 +40,65 @@ typed application callback; an unbound or duplicate override fails startup
 instead of falling through to the base callback. The original
 `native_routes` API remains available for applications without that binding.
 
+### Declarative controller resource
+
+With `native-http`, pass `NativeCrudResource` to Core's existing controller
+attribute. There is no application route adapter or manually constructed
+controller:
+
+```rust,ignore
+#[Crud(model = Item)]
+struct ItemsController {
+    service: Arc<ItemService>,
+}
+
+#[Controller(
+    path = "items",
+    crud = NativeCrudResource::new(ItemsController::options, ItemsController::dispatch_base)
+        .with_auth_context(trusted_auth_context)
+)]
+impl ItemsController {
+    fn new(service: Arc<ItemService>) -> Self {
+        Self { service }
+    }
+}
+
+#[CrudRoutes(native)]
+impl ItemsController {
+    #[Override("createOneBase")]
+    async fn create_one(
+        &self,
+        #[ParsedRequest] request: PreparedCrudRequest,
+        #[ParsedBody] dto: CreateItem,
+    ) -> Result<Item, CrudHttpException> {
+        self.service.create_validated(request, dto).await
+    }
+}
+```
+
+`options` returns `MergedCrudOptions` (start with `Self::crud_options()` and
+set the enabled route allowlist). The async `dispatch_base` method accepts
+`self: Arc<Self>`, `CrudActions`, `PreparedCrudRequest`, and the JSON body.
+It delegates to the injected service and returns `Result<Value,
+CrudHttpException>`. The resource wires the controller, not the persistence
+service; use your existing CRUD service or typed business methods.
+
+The resource resolves the exact controller from Core in the current request
+context, including request-scoped DI. It keeps the factory's paths, verbs,
+status codes, parsing, configured auth and allowlist. Core's class-level
+enhancers (including guards) apply normally. `trusted_auth_context` reads
+server-authenticated request state, not client input. Override method-level
+Core decorators are not synthesized by the CRUD macro.
+
+Duplicate active overrides prevent route registration. The Core 0.2
+`crud =` hook is infallible, so the resource reports invalid registration with
+a descriptive bootstrap panic. Published CRUD Macros 0.1.2 provides override
+callbacks only after receiving the resolved controller. Consequently, this
+resource supports automatically bound overrides; an active manual/unbound
+override returns a generic HTTP 500 without calling the base operation.
+For applications that require manual bindings or pre-bind validation,
+continue using the explicit `native_routes_for_with_fallback` API below.
+
 ### Typed native overrides
 
 Use `#[CrudRoutes(native)]` from the matching macro release on an inherent impl.
