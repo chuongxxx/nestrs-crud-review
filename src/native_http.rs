@@ -30,7 +30,7 @@ use crate::{
     MergedCrudOptions, PreparedCrudRequest, QueryMap, R, create_crud_bad_request_exception,
 };
 
-type NativeCrudFuture = Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send>>;
+pub type NativeCrudFuture = Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send>>;
 
 /// An override callback runs after the same native request parsing as a base route.
 pub type NativeCrudOverride =
@@ -82,7 +82,7 @@ pub trait NativeCrudService: Send + Sync + 'static {
     fn recover_one(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
 }
 
-type ServiceExecutor<T> =
+pub type NativeCrudServiceExecutor<T> =
     fn(Arc<T>, CrudActions, PreparedCrudRequest, Value) -> NativeCrudFuture;
 
 /// Bind generated routes directly to the service exposed by CrudController,
@@ -91,13 +91,13 @@ type ServiceExecutor<T> =
 /// context is read from trusted request extensions after the Core guards.
 pub fn native_crud_service_resource<T, M>(
     options: fn() -> MergedCrudOptions,
-) -> NativeCrudResource<T, ServiceExecutor<T>>
+) -> NativeCrudResource<T, NativeCrudServiceExecutor<T>>
 where
     T: NativeCrudController + crate::CrudController<M>,
     T::Service: NativeCrudService,
     M: 'static,
 {
-    NativeCrudResource::new(options, dispatch_service::<T, M> as ServiceExecutor<T>)
+    NativeCrudResource::new(options, dispatch_service::<T, M> as NativeCrudServiceExecutor<T>)
         .with_auth_context(|request| {
             request.extensions.get::<NativeCrudAuthContext>().map(|context| context.0.clone())
         })
