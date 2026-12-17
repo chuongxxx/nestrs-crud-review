@@ -61,6 +61,80 @@ pub fn native_crud_response_error() -> CrudHttpException {
     }
 }
 
+/// Trusted authentication state for native CRUD, supplied by a guard or
+/// authentication middleware. Never populate it from query or body fields.
+#[derive(Debug, Clone)]
+pub struct NativeCrudAuthContext(pub Value);
+
+/// HTTP-capable CRUD service contract. Unlike the legacy CrudService trait,
+/// this receives the complete PreparedCrudRequest (including authPersist,
+/// joins and transformation options) and guarantees Send futures.
+/// The JSON boundary preserves partial updates and explicit null values;
+/// persistence adapters may perform their own typed DTO conversion.
+pub trait NativeCrudService: Send + Sync + 'static {
+    fn get_many(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+    fn get_one(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+    fn create_one(&self, request: PreparedCrudRequest, body: Value) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+    fn create_many(&self, request: PreparedCrudRequest, body: crate::CreateManyDto<Value>) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+    fn update_one(&self, request: PreparedCrudRequest, body: Value) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+    fn replace_one(&self, request: PreparedCrudRequest, body: Value) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+    fn delete_one(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+    fn recover_one(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+}
+
+type ServiceExecutor<T> =
+    fn(Arc<T>, CrudActions, PreparedCrudRequest, Value) -> NativeCrudFuture;
+
+/// Bind generated routes directly to the service exposed by CrudController,
+/// as NestJSx CrudRoutesFactory does. No per-controller action dispatcher or
+/// manually constructed controller is required. The standard authentication
+/// context is read from trusted request extensions after the Core guards.
+pub fn native_crud_service_resource<T, M>(
+    options: fn() -> MergedCrudOptions,
+) -> NativeCrudResource<T, ServiceExecutor<T>>
+where
+    T: NativeCrudController + crate::CrudController<M>,
+    T::Service: NativeCrudService,
+    M: 'static,
+{
+    NativeCrudResource::new(options, dispatch_service::<T, M> as ServiceExecutor<T>)
+        .with_auth_context(|request| {
+            request.extensions.get::<NativeCrudAuthContext>().map(|context| context.0.clone())
+        })
+}
+
+fn dispatch_service<T, M>(
+    controller: Arc<T>,
+    action: CrudActions,
+    request: PreparedCrudRequest,
+    body: Value,
+) -> NativeCrudFuture
+where
+    T: NativeCrudController + crate::CrudController<M>,
+    T::Service: NativeCrudService,
+    M: 'static,
+{
+    Box::pin(async move {
+        let service = controller.service();
+        match action {
+            CrudActions::ReadAll => service.get_many(request).await,
+            CrudActions::ReadOne => service.get_one(request).await,
+            CrudActions::CreateOne => service.create_one(request, body).await,
+            CrudActions::CreateMany => {
+                let bulk = body.get("bulk").and_then(Value::as_array)
+                    .filter(|bulk| !bulk.is_empty())
+                    .cloned()
+                    .ok_or_else(create_crud_bad_request_exception)?;
+                service.create_many(request, crate::CreateManyDto::new(bulk)).await
+            }
+            CrudActions::UpdateOne => service.update_one(request, body).await,
+            CrudActions::ReplaceOne => service.replace_one(request, body).await,
+            CrudActions::DeleteOne => service.delete_one(request).await,
+            CrudActions::RecoverOne => service.recover_one(request).await,
+        }
+    })
+}
+
 /// Declarative resource for Nest Core's `#[Controller(crud = ...)]`.
 ///
 /// Base actions run on the actual controller selected by Nest DI for the
