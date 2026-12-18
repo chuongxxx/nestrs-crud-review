@@ -527,3 +527,29 @@ mod service_resource {
         app.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn partial_service_rejects_unspecified_actions() {
+    use crud::{CrudHttpException, CrudRequestInterceptor, NativeCrudService, PreparedCrudRequest};
+    use serde_json::Value;
+    struct ListOnly;
+    impl NativeCrudService for ListOnly {
+        async fn get_many(&self, _: PreparedCrudRequest) -> Result<Value, CrudHttpException> {
+            Ok(json!([]))
+        }
+    }
+    let options: MergedCrudOptions = CrudOptions::new(ModelOptions::new("Item")).into();
+    let request = || CrudRequestInterceptor::prepare(
+        &Default::default(), None, &options, CrudActions::ReadAll, None,
+    ).unwrap();
+    assert_eq!(ListOnly.get_many(request()).await.unwrap(), json!([]));
+    for error in [
+        ListOnly.get_one(request()).await.unwrap_err(),
+        ListOnly.create_one(request(), json!({})).await.unwrap_err(),
+        ListOnly.update_one(request(), json!({})).await.unwrap_err(),
+        ListOnly.delete_one(request()).await.unwrap_err(),
+    ] {
+        assert_eq!(error.status, 405);
+        assert_eq!(error.code, "method-not-allowed");
+    }
+}

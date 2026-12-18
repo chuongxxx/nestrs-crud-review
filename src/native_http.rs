@@ -127,17 +127,23 @@ pub trait NativeCrudService<E: From<CrudHttpException> = CrudHttpException>:
 {
     fn get_many(
         &self,
-        request: PreparedCrudRequest,
-    ) -> impl Future<Output = Result<Value, E>> + Send;
+        _request: PreparedCrudRequest,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
     fn get_one(
         &self,
-        request: PreparedCrudRequest,
-    ) -> impl Future<Output = Result<Value, E>> + Send;
+        _request: PreparedCrudRequest,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
     fn create_one(
         &self,
-        request: PreparedCrudRequest,
-        body: Value,
-    ) -> impl Future<Output = Result<Value, E>> + Send;
+        _request: PreparedCrudRequest,
+        _body: Value,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
     fn create_many(
         &self,
         _request: PreparedCrudRequest,
@@ -147,9 +153,11 @@ pub trait NativeCrudService<E: From<CrudHttpException> = CrudHttpException>:
     }
     fn update_one(
         &self,
-        request: PreparedCrudRequest,
-        body: Value,
-    ) -> impl Future<Output = Result<Value, E>> + Send;
+        _request: PreparedCrudRequest,
+        _body: Value,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
     fn replace_one(
         &self,
         _request: PreparedCrudRequest,
@@ -159,8 +167,10 @@ pub trait NativeCrudService<E: From<CrudHttpException> = CrudHttpException>:
     }
     fn delete_one(
         &self,
-        request: PreparedCrudRequest,
-    ) -> impl Future<Output = Result<Value, E>> + Send;
+        _request: PreparedCrudRequest,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
     fn recover_one(
         &self,
         _request: PreparedCrudRequest,

@@ -143,3 +143,5 @@ Use `native_http_crud_service_resource::<ItemsController, Item>(ItemsController:
 The default `NativeCrudService` continues to use `CrudHttpException`. Typed overrides support both error types with `?`. Handwritten `NativeCrudOverride` callbacks use `Err(error.into())` to convert explicit errors into `NativeCrudError`. The optional create_many, replace_one and recover_one methods default to a method-not-allowed error. Exclude unwanted routes in the controller options.
 
 See [the HTTP error integration test](tests/http_errors.rs) for a controller, injected service, override and request validation example.
+
+Partial `NativeCrudService` implementations can implement only the actions they support. Restrict the public routes with `routes.only`. An unimplemented action returns HTTP 405 if invoked.
