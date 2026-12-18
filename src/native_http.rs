@@ -8,14 +8,14 @@ use std::{
 };
 
 use nest_common::{
-    HttpException, HttpRequest, HttpValue, IntoNativeResponse,
+    HttpException, HttpRequest, HttpValue, IntoNativeResponse, RouteFailure,
     contracts::{
         interceptor::InterceptorFuture,
         json_value::{from_json, to_json},
     },
 };
 use nest_core::{
-    ModuleRef,
+    HttpError, ModuleRef,
     injector::instance_wrapper::{ContextId, InjectionToken},
     interfaces::NativeMetadataEntry,
     router::{
@@ -30,14 +30,64 @@ use crate::{
     MergedCrudOptions, PreparedCrudRequest, QueryMap, R, create_crud_bad_request_exception,
 };
 
-pub type NativeCrudFuture = Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send>>;
+pub type NativeCrudFuture<E = CrudHttpException> =
+    Pin<Box<dyn Future<Output = Result<Value, E>> + Send>>;
+
+/// Keep application HTTP exceptions intact until the native exception pipeline runs.
+#[derive(Debug)]
+pub enum NativeCrudError {
+    Crud(CrudHttpException),
+    Http(HttpError),
+}
+
+impl From<CrudHttpException> for NativeCrudError {
+    fn from(error: CrudHttpException) -> Self {
+        Self::Crud(error)
+    }
+}
+
+impl From<HttpError> for NativeCrudError {
+    fn from(error: HttpError) -> Self {
+        Self::Http(error)
+    }
+}
+
+impl From<CrudHttpException> for HttpError {
+    fn from(error: CrudHttpException) -> Self {
+        let response = HttpValue::Object(
+            [
+                ("code".into(), HttpValue::from(error.code)),
+                ("key".into(), HttpValue::from(error.key)),
+                ("message".into(), HttpValue::from(error.message)),
+            ]
+            .into(),
+        );
+        HttpError::Exception {
+            status: error.status,
+            response,
+            errorCode: None,
+        }
+    }
+}
+
+fn method_not_allowed() -> CrudHttpException {
+    CrudHttpException {
+        status: 405,
+        code: "method-not-allowed",
+        key: "errors.common.methodNotAllowed",
+        message: "Method not allowed",
+    }
+}
 
 /// An override callback runs after the same native request parsing as a base route.
 pub type NativeCrudOverride =
-    Arc<dyn Fn(PreparedCrudRequest, Value) -> NativeCrudFuture + Send + Sync>;
+    Arc<dyn Fn(PreparedCrudRequest, Value) -> NativeCrudFuture<NativeCrudError> + Send + Sync>;
 
-type ContextualOverride =
-    Arc<dyn Fn(ContextId, PreparedCrudRequest, Value) -> NativeCrudFuture + Send + Sync>;
+type ContextualOverride = Arc<
+    dyn Fn(ContextId, PreparedCrudRequest, Value) -> NativeCrudFuture<NativeCrudError>
+        + Send
+        + Sync,
+>;
 
 /// A controller with compile-time native CRUD override bindings.
 pub trait NativeCrudController: Send + Sync + 'static {
@@ -52,13 +102,14 @@ pub trait NativeCrudController: Send + Sync + 'static {
 pub use serde_json as native_crud_json;
 
 #[doc(hidden)]
-pub fn native_crud_response_error() -> CrudHttpException {
+pub fn native_crud_response_error() -> NativeCrudError {
     CrudHttpException {
         status: 500,
         code: "internal-server-error",
         key: "errors.common.internal",
         message: "Internal server error",
     }
+    .into()
 }
 
 /// Trusted authentication state for native CRUD, supplied by a guard or
@@ -71,19 +122,55 @@ pub struct NativeCrudAuthContext(pub Value);
 /// joins and transformation options) and guarantees Send futures.
 /// The JSON boundary preserves partial updates and explicit null values;
 /// persistence adapters may perform their own typed DTO conversion.
-pub trait NativeCrudService: Send + Sync + 'static {
-    fn get_many(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
-    fn get_one(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
-    fn create_one(&self, request: PreparedCrudRequest, body: Value) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
-    fn create_many(&self, request: PreparedCrudRequest, body: crate::CreateManyDto<Value>) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
-    fn update_one(&self, request: PreparedCrudRequest, body: Value) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
-    fn replace_one(&self, request: PreparedCrudRequest, body: Value) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
-    fn delete_one(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
-    fn recover_one(&self, request: PreparedCrudRequest) -> impl Future<Output = Result<Value, CrudHttpException>> + Send;
+pub trait NativeCrudService<E: From<CrudHttpException> = CrudHttpException>:
+    Send + Sync + 'static
+{
+    fn get_many(
+        &self,
+        request: PreparedCrudRequest,
+    ) -> impl Future<Output = Result<Value, E>> + Send;
+    fn get_one(
+        &self,
+        request: PreparedCrudRequest,
+    ) -> impl Future<Output = Result<Value, E>> + Send;
+    fn create_one(
+        &self,
+        request: PreparedCrudRequest,
+        body: Value,
+    ) -> impl Future<Output = Result<Value, E>> + Send;
+    fn create_many(
+        &self,
+        _request: PreparedCrudRequest,
+        _body: crate::CreateManyDto<Value>,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
+    fn update_one(
+        &self,
+        request: PreparedCrudRequest,
+        body: Value,
+    ) -> impl Future<Output = Result<Value, E>> + Send;
+    fn replace_one(
+        &self,
+        _request: PreparedCrudRequest,
+        _body: Value,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
+    fn delete_one(
+        &self,
+        request: PreparedCrudRequest,
+    ) -> impl Future<Output = Result<Value, E>> + Send;
+    fn recover_one(
+        &self,
+        _request: PreparedCrudRequest,
+    ) -> impl Future<Output = Result<Value, E>> + Send {
+        async { Err(method_not_allowed().into()) }
+    }
 }
 
-pub type NativeCrudServiceExecutor<T> =
-    fn(Arc<T>, CrudActions, PreparedCrudRequest, Value) -> NativeCrudFuture;
+pub type NativeCrudServiceExecutor<T, E = CrudHttpException> =
+    fn(Arc<T>, CrudActions, PreparedCrudRequest, Value) -> NativeCrudFuture<E>;
 
 /// Bind generated routes directly to the service exposed by CrudController,
 /// as NestJSx CrudRoutesFactory does. No per-controller action dispatcher or
@@ -97,21 +184,51 @@ where
     T::Service: NativeCrudService,
     M: 'static,
 {
-    NativeCrudResource::new(options, dispatch_service::<T, M> as NativeCrudServiceExecutor<T>)
-        .with_auth_context(|request| {
-            request.extensions.get::<NativeCrudAuthContext>().map(|context| context.0.clone())
-        })
+    NativeCrudResource::new(
+        options,
+        dispatch_service::<T, M, CrudHttpException> as NativeCrudServiceExecutor<T>,
+    )
+    .with_auth_context(|request| {
+        request
+            .extensions
+            .get::<NativeCrudAuthContext>()
+            .map(|context| context.0.clone())
+    })
 }
 
-fn dispatch_service<T, M>(
+/// Service binding for controllers that return native HTTP exceptions.
+pub fn native_http_crud_service_resource<T, M>(
+    options: fn() -> MergedCrudOptions,
+) -> NativeCrudResource<T, NativeCrudServiceExecutor<T, HttpError>>
+where
+    T: NativeCrudController + crate::CrudController<M>,
+    T::Service: NativeCrudService<HttpError>,
+    M: 'static,
+{
+    NativeCrudResource {
+        options,
+        execute: dispatch_service::<T, M, HttpError>,
+        auth_context: |request| {
+            request
+                .extensions
+                .get::<NativeCrudAuthContext>()
+                .map(|auth| auth.0.clone())
+        },
+        request_error: None,
+        controller: PhantomData,
+    }
+}
+
+fn dispatch_service<T, M, E>(
     controller: Arc<T>,
     action: CrudActions,
     request: PreparedCrudRequest,
     body: Value,
-) -> NativeCrudFuture
+) -> NativeCrudFuture<E>
 where
+    E: From<CrudHttpException> + Send + 'static,
     T: NativeCrudController + crate::CrudController<M>,
-    T::Service: NativeCrudService,
+    T::Service: NativeCrudService<E>,
     M: 'static,
 {
     Box::pin(async move {
@@ -121,23 +238,22 @@ where
             CrudActions::ReadOne => service.get_one(request).await,
             CrudActions::CreateOne => service.create_one(request, body).await,
             CrudActions::CreateMany => {
-                let bulk = body.get("bulk").and_then(Value::as_array)
+                let bulk = body
+                    .get("bulk")
+                    .and_then(Value::as_array)
                     .filter(|bulk| !bulk.is_empty())
                     .cloned()
                     .ok_or_else(create_crud_bad_request_exception)?;
-                service.create_many(request, crate::CreateManyDto::new(bulk)).await
+                service
+                    .create_many(request, crate::CreateManyDto::new(bulk))
+                    .await
             }
             CrudActions::UpdateOne => service.update_one(request, body).await,
             CrudActions::ReplaceOne => service.replace_one(request, body).await,
             CrudActions::DeleteOne => service.delete_one(request).await,
             CrudActions::RecoverOne => service.recover_one(request).await,
             // DeleteAll is an action metadata value, not a generated base route.
-            CrudActions::DeleteAll => Err(CrudHttpException {
-                status: 405,
-                code: "method-not-allowed",
-                key: "errors.common.methodNotAllowed",
-                message: "Method not allowed",
-            }),
+            CrudActions::DeleteAll => Err(method_not_allowed().into()),
         }
     })
 }
@@ -151,22 +267,34 @@ pub struct NativeCrudResource<T, F> {
     options: fn() -> MergedCrudOptions,
     execute: F,
     auth_context: fn(&HttpRequest) -> Option<Value>,
+    request_error: Option<fn(String) -> HttpError>,
     controller: PhantomData<fn() -> T>,
 }
 
-impl<T, F, Fut> NativeCrudResource<T, F>
+impl<T, F, Fut, E> NativeCrudResource<T, F>
 where
     T: NativeCrudController,
     F: Fn(Arc<T>, CrudActions, PreparedCrudRequest, Value) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
+    Fut: Future<Output = Result<Value, E>> + Send + 'static,
+    E: Into<NativeCrudError> + 'static,
 {
-    pub fn new(options: fn() -> MergedCrudOptions, execute: F) -> Self {
+    pub fn new(options: fn() -> MergedCrudOptions, execute: F) -> Self
+    where
+        Fut: Future<Output = Result<Value, CrudHttpException>>,
+    {
         Self {
             options,
             execute,
             auth_context: |_| None,
+            request_error: None,
             controller: PhantomData,
         }
+    }
+
+    /// Map request parser failures before dispatch without losing the parser message.
+    pub fn with_request_error(mut self, map: fn(String) -> HttpError) -> Self {
+        self.request_error = Some(map);
+        self
     }
 
     /// Read authenticated application state, normally from trusted request extensions.
@@ -224,11 +352,14 @@ where
                 let execute = Arc::clone(&execute);
                 async move {
                     let controller = resolve_controller::<T>(&module, &context).await?;
-                    execute(controller, action, request, body).await
+                    execute(controller, action, request, body)
+                        .await
+                        .map_err(Into::<NativeCrudError>::into)
                 }
             },
             self.auth_context,
             bindings,
+            self.request_error,
         );
         for route in &mut routes {
             route.targetCallback.controller = Some(TypeId::of::<T>());
@@ -245,7 +376,7 @@ where
 async fn resolve_controller<T: NativeCrudController>(
     module: &ModuleRef,
     context: &ContextId,
-) -> Result<Arc<T>, CrudHttpException> {
+) -> Result<Arc<T>, NativeCrudError> {
     module
         .resolveController(&InjectionToken::of::<T>(), context)
         .await
@@ -313,6 +444,7 @@ impl CrudRoutesFactory {
             move |_, action, request, body| execute(action, request, body),
             context,
             IndexMap::new(),
+            None,
         )
     }
 
@@ -343,6 +475,7 @@ impl CrudRoutesFactory {
             move |_, action, request, body| execute(action, request, body),
             context,
             bindings,
+            None,
         ))
     }
 
@@ -372,15 +505,17 @@ impl CrudRoutesFactory {
         Ok(bindings)
     }
 
-    fn build_native_routes<F, Fut, C>(
+    fn build_native_routes<F, Fut, C, E>(
         &self,
         execute: F,
         context: C,
         bindings: IndexMap<BaseRouteName, (String, ContextualOverride)>,
+        request_error: Option<fn(String) -> HttpError>,
     ) -> Vec<RouteDefinition>
     where
         F: Fn(ContextId, CrudActions, PreparedCrudRequest, Value) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Value, CrudHttpException>> + Send + 'static,
+        Fut: Future<Output = Result<Value, E>> + Send + 'static,
+        E: Into<NativeCrudError>,
         C: Fn(&HttpRequest) -> Option<Value> + Send + Sync + 'static,
     {
         let execute = Arc::new(execute);
@@ -441,7 +576,14 @@ impl CrudRoutesFactory {
                                     action,
                                     auth.as_ref(),
                                 )
-                                .map_err(|_| create_crud_bad_request_exception())
+                                .map_err(|error| {
+                                    match request_error {
+                                        Some(map) => NativeCrudError::Http(map(error.to_string())),
+                                        None => NativeCrudError::Crud(
+                                            create_crud_bad_request_exception(),
+                                        ),
+                                    }
+                                })
                             })();
                             let prepared = match prepared {
                                 Ok(request) => request,
@@ -449,11 +591,15 @@ impl CrudRoutesFactory {
                             };
                             let body = match to_json(&request.body) {
                                 Ok(body) => body,
-                                Err(_) => return failure(create_crud_bad_request_exception()),
+                                Err(_) => {
+                                    return failure(create_crud_bad_request_exception().into());
+                                }
                             };
                             let output = match callback {
                                 Some(callback) => callback(context_id, prepared, body).await,
-                                None => execute(context_id, action, prepared, body).await,
+                                None => execute(context_id, action, prepared, body)
+                                    .await
+                                    .map_err(Into::into),
                             };
                             match output {
                                 Ok(value) => from_json(value)?.into_native_response(),
@@ -503,7 +649,11 @@ fn text(value: &HttpValue) -> Result<String, CrudHttpException> {
     }
 }
 
-fn failure(exception: CrudHttpException) -> Result<nest_common::Instance, String> {
+fn failure(error: NativeCrudError) -> Result<nest_common::Instance, String> {
+    let exception = match error {
+        NativeCrudError::Http(error) => return RouteFailure(error).into_native_response(),
+        NativeCrudError::Crud(error) => error,
+    };
     let json = serde_json::to_value(exception).map_err(|error| error.to_string())?;
     HttpException::new(from_json(json)?, exception.status).into_native_response()
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5
+
+- Add native_http_crud_service_resource for NativeCrudService<HttpError> with the existing Nest controller and request-scoped DI pipeline.
+- Forward dynamic HTTP errors from services and typed overrides to the Nest exception layer. Expose with_request_error for query validation.
+- Keep CrudHttpException as the default service error. Manual NativeCrudOverride closures returning explicit errors now use Err(error.into()).
+
 ## 0.2.3
 
 - Add declarative native CRUD registration on the controller resolved by Nest DI.
