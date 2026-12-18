@@ -41,8 +41,13 @@ impl CrudOptions {
     }
 }
 
+/// Lazily produce the schema name and its transitive OpenAPI components.
+/// Plain CRUD users never need to depend on a specific documentation crate.
+pub type OpenApiModel = fn() -> (String, serde_json::Value);
+
 #[derive(Debug, Clone)]
 pub struct MergedCrudOptions {
+    pub openapi: std::collections::BTreeMap<&'static str, OpenApiModel>,
     pub model: ModelOptions,
     pub dto: DtoOptions,
     pub serialize: SerializeOptions,
@@ -58,6 +63,7 @@ pub struct MergedCrudOptions {
 impl From<CrudOptions> for MergedCrudOptions {
     fn from(value: CrudOptions) -> Self {
         Self {
+            openapi: Default::default(),
             model: value.model,
             dto: value.dto,
             serialize: value.serialize,
