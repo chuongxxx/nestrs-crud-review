@@ -14,7 +14,7 @@ pub mod module;
 #[cfg(feature = "native-http")]
 mod native_http;
 #[cfg(feature = "native-http")]
-pub use native_http::{NativeCrudController, NativeCrudOverride, NativeCrudResource, NativeCrudAuthContext, NativeCrudService, NativeCrudServiceExecutor, NativeCrudFuture, native_crud_service_resource};
+pub use native_http::{NativeCrudError, native_http_crud_service_resource, NativeCrudController, NativeCrudOverride, NativeCrudResource, NativeCrudAuthContext, NativeCrudService, NativeCrudServiceExecutor, NativeCrudFuture, native_crud_service_resource};
 #[cfg(feature = "native-http")]
 #[doc(hidden)]
 pub use native_http::{native_crud_json, native_crud_response_error};

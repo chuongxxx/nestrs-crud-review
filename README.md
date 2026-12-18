@@ -135,3 +135,11 @@ The release workflow runs the same checks as pull requests. On the upstream
 yanked versions. For a new version it also verifies `cargo publish --locked
 --dry-run`. Configure crates.io Trusted Publishing for this repository,
 `release.yml`, and the GitHub environment `crates-io`. No long-lived token is required.
+
+## Native HTTP errors in 0.2.5
+
+Use `native_http_crud_service_resource::<ItemsController, Item>(ItemsController::options)` in the controller's `crud` option when the injected service implements `NativeCrudService<HttpError>`. Request parsing, route selection, controller resolution, guards and HTTP status selection run through the same CRUD pipeline. Use `.with_request_error(map)` for parser messages. The mapper takes a String and returns an HttpError.
+
+The default `NativeCrudService` continues to use `CrudHttpException`. Typed overrides support both error types with `?`. Handwritten `NativeCrudOverride` callbacks use `Err(error.into())` to convert explicit errors into `NativeCrudError`. The optional create_many, replace_one and recover_one methods default to a method-not-allowed error. Exclude unwanted routes in the controller options.
+
+See [the HTTP error integration test](tests/http_errors.rs) for a controller, injected service, override and request validation example.
