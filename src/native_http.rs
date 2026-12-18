@@ -314,11 +314,47 @@ where
         self
     }
 
-    /// Compatibility with the Core resource hook. CRUD options and overrides
-    /// live in the existing CRUD registry, not in duplicate Core metadata.
+    /// Emit metadata only for explicitly typed operations. Use the same
+    /// handler names as the router, including custom CRUD overrides.
     #[doc(hidden)]
     pub fn metadata(&self) -> Vec<NativeMetadataEntry> {
-        Vec::new()
+        let options = (self.options)();
+        if options.openapi.is_empty() {
+            return Vec::new();
+        }
+        T::register_native_crud_routes();
+        let target = type_name::<T>();
+        let overrides = R::overrides(target);
+        let actions = CrudRoutesFactory::actions_map();
+        let factory = CrudRoutesFactory::from_merged(target, options);
+        let options = &factory.options;
+        let schema = |name: &str| {
+            let (name, document) = options.openapi.get(name)?();
+            Some(serde_json::json!({"name":name, "schemas":document["schemas"]}))
+        };
+        factory.routes_schema.iter().filter(|route| route.enable).filter_map(|route| {
+            let action = actions[&route.name];
+            let request = match action {
+                CrudActions::CreateOne => options.dto.create.as_deref(),
+                CrudActions::UpdateOne => options.dto.update.as_deref(),
+                CrudActions::ReplaceOne => options.dto.replace.as_deref(),
+                _ => None,
+            }.and_then(schema);
+            let response = options.serialize.by_action(action)
+                .and_then(|target| target.type_name()).and_then(schema);
+            if request.is_none() && response.is_none() {
+                return None;
+            }
+            let method = overrides.iter().find(|(key, _)| key == &route.name)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| route.name.as_str().to_owned());
+            let document = serde_json::json!({"request":request, "response":response});
+            Some(NativeMetadataEntry {
+                key: "crud:openapi".to_owned(),
+                method: Some(method),
+                value: nest_common::MetadataValue::String(document.to_string()),
+            })
+        }).collect()
     }
 
     /// Core 0.2's resource hook cannot return a Result. Reject invalid route
