@@ -77,3 +77,43 @@ fn invalid_input_and_public_error_bodies_match_the_crud_contract() {
         json!({"code":"not-found", "key":"errors.common.notFound", "message":"Resource not found"})
     );
 }
+
+#[cfg(feature = "native-http")]
+#[tokio::test]
+async fn inherited_actions_select_the_repository_and_preserve_overrides() {
+    use crud::{BaseCrudService, CrudHttpException, CrudRepository, NativeCrudService, PreparedCrudRequest};
+    use serde_json::Value;
+
+    struct Store;
+    impl NativeCrudService for Store {
+        async fn get_many(&self, _: PreparedCrudRequest) -> Result<Value, CrudHttpException> {
+            Ok(json!([42]))
+        }
+    }
+    struct Adapter(Store);
+    impl BaseCrudService for Adapter {
+        async fn repository(
+            &self,
+            action: CrudActions,
+            _: &mut PreparedCrudRequest,
+        ) -> Result<&dyn CrudRepository, CrudHttpException> {
+            assert_eq!(action, CrudActions::ReadAll);
+            Ok(&self.0)
+        }
+
+        fn present(&self, _: CrudActions, value: Value) -> Result<Value, CrudHttpException> {
+            Ok(json!({ "items": value }))
+        }
+
+        async fn create_one(&self, _: PreparedCrudRequest, body: Value) -> Result<Value, CrudHttpException> {
+            Ok(body)
+        }
+    }
+    let adapter = Adapter(Store);
+    let options = CrudOptions::new(ModelOptions::new("Item")).into();
+    let request = |action| CrudRequestInterceptor::prepare(&QueryMap::new(), None, &options, action, None).unwrap();
+    let rows = NativeCrudService::get_many(&adapter, request(CrudActions::ReadAll)).await.unwrap();
+    assert_eq!(rows, json!({ "items": [42] }));
+    let row = NativeCrudService::create_one(&adapter, request(CrudActions::CreateOne), json!(7)).await.unwrap();
+    assert_eq!(row, json!(7));
+}
