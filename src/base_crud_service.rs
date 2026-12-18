@@ -16,7 +16,7 @@ macro_rules! operations {
             $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_, E>;)+
         }
 
-        impl<T: NativeCrudService<E>, E: From<CrudHttpException>> CrudRepository<E> for T {
+        impl<T: NativeCrudService<E>, E: From<CrudHttpException> + 'static> CrudRepository<E> for T {
             $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_, E> {
                 Box::pin(NativeCrudService::$method(self, request, $($arg)?))
             })+
@@ -26,7 +26,7 @@ macro_rules! operations {
         /// per request, optionally normalize the result, or override individual
         /// actions. Without a repository, non-overridden actions return HTTP 405.
         /// Overrides are responsible for their own authorization and presentation.
-        pub trait BaseCrudService<E: From<CrudHttpException> + Send = CrudHttpException>:
+        pub trait BaseCrudService<E: From<CrudHttpException> + Send + 'static = CrudHttpException>:
             Send + Sync + 'static
         {
             fn repository(
@@ -53,7 +53,7 @@ macro_rules! operations {
 
         impl<T, E> NativeCrudService<E> for T
         where
-            E: From<CrudHttpException> + Send,
+            E: From<CrudHttpException> + Send + 'static,
             T: BaseCrudService<E>,
         {
             $(async fn $method(&self, request: PreparedCrudRequest, $($arg: $body)?) -> Result<Value, E> {
