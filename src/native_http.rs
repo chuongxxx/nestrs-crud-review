@@ -70,7 +70,7 @@ impl From<CrudHttpException> for HttpError {
     }
 }
 
-fn method_not_allowed() -> CrudHttpException {
+pub(crate) fn method_not_allowed() -> CrudHttpException {
     CrudHttpException {
         status: 405,
         code: "method-not-allowed",

@@ -34,3 +34,8 @@ pub use module::*;
 pub use services::*;
 pub use types::*;
 pub use util::*;
+
+#[cfg(feature = "native-http")]
+mod base_crud_service;
+#[cfg(feature = "native-http")]
+pub use base_crud_service::{BaseCrudService, CrudRepository};
