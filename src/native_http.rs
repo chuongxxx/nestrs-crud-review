@@ -326,8 +326,9 @@ where
         let target = type_name::<T>();
         let overrides = R::overrides(target);
         let actions = CrudRoutesFactory::actions_map();
-        let factory = CrudRoutesFactory::from_merged(target, options);
-        let options = &factory.options;
+        // The factory synthesizes an internal getMany serializer name.
+        // Use it for routing only. OpenAPI keys refer to the declared DTOs.
+        let factory = CrudRoutesFactory::from_merged(target, options.clone());
         let schema = |name: &str| {
             let (name, document) = options.openapi.get(name)?();
             Some(serde_json::json!({"name":name, "schemas":document["schemas"]}))
@@ -702,4 +703,39 @@ fn failure(error: NativeCrudError) -> Result<nest_common::Instance, String> {
     };
     let json = serde_json::to_value(exception).map_err(|error| error.to_string())?;
     HttpException::new(from_json(json)?, exception.status).into_native_response()
+}
+
+#[cfg(test)]
+#[test]
+fn native_openapi_preserves_the_declared_page_response() {
+    struct Pages;
+    impl NativeCrudController for Pages {
+        fn register_native_crud_routes() {}
+        fn bind_native_crud_override(self: Arc<Self>, _: &str) -> Option<NativeCrudOverride> {
+            None
+        }
+    }
+    fn options() -> MergedCrudOptions {
+        let mut options: MergedCrudOptions =
+            crate::CrudOptions::new(crate::ModelOptions::new("Item")).into();
+        options.params.insert("id".into(), crate::ParamOption::primary_number("id"));
+        options.query.always_paginate = true;
+        options.routes.only = vec![BaseRouteName::GetManyBase];
+        options.serialize.get_many = Some(crate::SerializeTarget::Type("items::Page".into()));
+        options.openapi.insert("items::Page", || {
+            ("Page".into(), serde_json::json!({"schemas":{"Page":{"type":"object"}}}))
+        });
+        options
+    }
+    let resource = NativeCrudResource::<Pages, _>::new(options, |_, _, _, _| async {
+        Ok::<Value, CrudHttpException>(Value::Null)
+    });
+    let entries = resource.metadata();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].method.as_deref(), Some(BaseRouteName::GetManyBase.as_str()));
+    let nest_common::MetadataValue::String(raw) = &entries[0].value else {
+        panic!("expected CRUD document");
+    };
+    let doc: Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(doc["response"]["name"], "Page");
 }
