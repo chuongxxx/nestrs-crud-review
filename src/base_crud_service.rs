@@ -1,0 +1,75 @@
+//! Inherit standard operations from a repository and override only domain-specific actions.
+use crate::{CrudActions, CrudHttpException, NativeCrudService, PreparedCrudRequest};
+use serde_json::Value;
+use std::{future::Future, pin::Pin};
+
+type RepositoryFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send + 'a>>;
+
+// Keep the object-safe repository bridge and the two static contracts in sync.
+// Bulk requests stay typed throughout dispatch.
+macro_rules! operations {
+    ($($method:ident => $action:ident, $call:ident $(($arg:ident: $body:ty))?;)+) => {
+        /// Borrowed repository. Every native CRUD service with the standard error
+        /// type can be used without writing a second implementation.
+        pub trait CrudRepository: Send + Sync {
+            $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_>;)+
+        }
+
+        impl<T: NativeCrudService> CrudRepository for T {
+            $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_> {
+                Box::pin(NativeCrudService::$method(self, request, $($arg)?))
+            })+
+        }
+
+        /// Implement this on the injected adapter. Select an authorized repository
+        /// per request, optionally normalize the result, or override individual
+        /// actions. Without a repository, non-overridden actions return HTTP 405.
+        /// Overrides are responsible for their own authorization and presentation.
+        pub trait BaseCrudService<E: From<CrudHttpException> + Send = CrudHttpException>:
+            Send + Sync + 'static
+        {
+            fn repository(
+                &self,
+                _action: CrudActions,
+                _request: &mut PreparedCrudRequest,
+            ) -> impl Future<Output = Result<&dyn CrudRepository, E>> + Send {
+                async { Err(crate::native_http::method_not_allowed().into()) }
+            }
+
+            fn present(&self, _action: CrudActions, value: Value) -> Result<Value, E> {
+                Ok(value)
+            }
+
+            $(fn $method(&self, mut request: PreparedCrudRequest, $($arg: $body)?)
+                -> impl Future<Output = Result<Value, E>> + Send {
+                async move {
+                    let repo = self.repository(CrudActions::$action, &mut request).await?;
+                    let value = repo.$call(request, $($arg)?).await?;
+                    self.present(CrudActions::$action, value)
+                }
+            })+
+        }
+
+        impl<T, E> NativeCrudService<E> for T
+        where
+            E: From<CrudHttpException> + Send,
+            T: BaseCrudService<E>,
+        {
+            $(async fn $method(&self, request: PreparedCrudRequest, $($arg: $body)?) -> Result<Value, E> {
+                BaseCrudService::$method(self, request, $($arg)?).await
+            })+
+        }
+    };
+}
+
+operations! {
+    get_many => ReadAll, fetch_many;
+    get_one => ReadOne, fetch_one;
+    create_one => CreateOne, insert_one(body: Value);
+    create_many => CreateMany, insert_many(body: crate::CreateManyDto<Value>);
+    update_one => UpdateOne, patch_one(body: Value);
+    replace_one => ReplaceOne, put_one(body: Value);
+    delete_one => DeleteOne, remove_one;
+    recover_one => RecoverOne, restore_one;
+}
