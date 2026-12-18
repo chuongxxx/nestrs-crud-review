@@ -3,21 +3,21 @@ use crate::{CrudActions, CrudHttpException, NativeCrudService, PreparedCrudReque
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
 
-type RepositoryFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Value, CrudHttpException>> + Send + 'a>>;
+type RepositoryFuture<'a, E> =
+    Pin<Box<dyn Future<Output = Result<Value, E>> + Send + 'a>>;
 
 // Keep the object-safe repository bridge and the two static contracts in sync.
 // Bulk requests stay typed throughout dispatch.
 macro_rules! operations {
     ($($method:ident => $action:ident, $call:ident $(($arg:ident: $body:ty))?;)+) => {
-        /// Borrowed repository. Every native CRUD service with the standard error
+        /// Borrowed repository. Every native CRUD service with the same error
         /// type can be used without writing a second implementation.
-        pub trait CrudRepository: Send + Sync {
-            $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_>;)+
+        pub trait CrudRepository<E = CrudHttpException>: Send + Sync {
+            $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_, E>;)+
         }
 
-        impl<T: NativeCrudService> CrudRepository for T {
-            $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_> {
+        impl<T: NativeCrudService<E>, E: From<CrudHttpException>> CrudRepository<E> for T {
+            $(fn $call(&self, request: PreparedCrudRequest, $($arg: $body)?) -> RepositoryFuture<'_, E> {
                 Box::pin(NativeCrudService::$method(self, request, $($arg)?))
             })+
         }
@@ -33,7 +33,7 @@ macro_rules! operations {
                 &self,
                 _action: CrudActions,
                 _request: &mut PreparedCrudRequest,
-            ) -> impl Future<Output = Result<&dyn CrudRepository, E>> + Send {
+            ) -> impl Future<Output = Result<&dyn CrudRepository<E>, E>> + Send {
                 async { Err(crate::native_http::method_not_allowed().into()) }
             }
 
