@@ -6,7 +6,7 @@
 use crate::types::BaseRouteName;
 
 pub trait CrudController<T> {
-    type Service;
+    type Service: ?Sized;
 
     fn service(&self) -> &Self::Service;
 }

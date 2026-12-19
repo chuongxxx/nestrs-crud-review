@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10
+
+- Allow `CrudController::Service` to be unsized. Inject `dyn NativeCrudService<E>` and dispatch through the existing `CrudRepository` methods, preserving typed bulk payloads, HTTP errors and per-action overrides. Concrete services continue to implement async methods.
+
 ## 0.2.5
 
 - Add native_http_crud_service_resource for NativeCrudService<HttpError> with the existing Nest controller and request-scoped DI pipeline.
