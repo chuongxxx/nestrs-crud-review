@@ -122,59 +122,88 @@ pub struct NativeCrudAuthContext(pub Value);
 /// joins and transformation options) and guarantees Send futures.
 /// The JSON boundary preserves partial updates and explicit null values;
 /// persistence adapters may perform their own typed DTO conversion.
+///
+/// Use `dyn NativeCrudService<E>` to inject a service selected at runtime.
+/// Concrete implementations retain their async methods. Dynamic dispatch uses
+/// the object-safe [crate::CrudRepository] operations implemented for each
+/// service, so typed and erased controllers share the same overrides.
 pub trait NativeCrudService<E: From<CrudHttpException> = CrudHttpException>:
-    Send + Sync + 'static
+    crate::CrudRepository<E> + Send + Sync + 'static
 {
     fn get_many(
         &self,
         _request: PreparedCrudRequest,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
     fn get_one(
         &self,
         _request: PreparedCrudRequest,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
     fn create_one(
         &self,
         _request: PreparedCrudRequest,
         _body: Value,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
     fn create_many(
         &self,
         _request: PreparedCrudRequest,
         _body: crate::CreateManyDto<Value>,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
     fn update_one(
         &self,
         _request: PreparedCrudRequest,
         _body: Value,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
     fn replace_one(
         &self,
         _request: PreparedCrudRequest,
         _body: Value,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
     fn delete_one(
         &self,
         _request: PreparedCrudRequest,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
     fn recover_one(
         &self,
         _request: PreparedCrudRequest,
-    ) -> impl Future<Output = Result<Value, E>> + Send {
+    ) -> impl Future<Output = Result<Value, E>> + Send
+    where
+        Self: Sized,
+    {
         async { Err(method_not_allowed().into()) }
     }
 }
@@ -242,11 +271,12 @@ where
     M: 'static,
 {
     Box::pin(async move {
+        use crate::CrudRepository;
         let service = controller.service();
         match action {
-            CrudActions::ReadAll => service.get_many(request).await,
-            CrudActions::ReadOne => service.get_one(request).await,
-            CrudActions::CreateOne => service.create_one(request, body).await,
+            CrudActions::ReadAll => service.fetch_many(request).await,
+            CrudActions::ReadOne => service.fetch_one(request).await,
+            CrudActions::CreateOne => service.insert_one(request, body).await,
             CrudActions::CreateMany => {
                 let bulk = body
                     .get("bulk")
@@ -255,13 +285,13 @@ where
                     .cloned()
                     .ok_or_else(create_crud_bad_request_exception)?;
                 service
-                    .create_many(request, crate::CreateManyDto::new(bulk))
+                    .insert_many(request, crate::CreateManyDto::new(bulk))
                     .await
             }
-            CrudActions::UpdateOne => service.update_one(request, body).await,
-            CrudActions::ReplaceOne => service.replace_one(request, body).await,
-            CrudActions::DeleteOne => service.delete_one(request).await,
-            CrudActions::RecoverOne => service.recover_one(request).await,
+            CrudActions::UpdateOne => service.patch_one(request, body).await,
+            CrudActions::ReplaceOne => service.put_one(request, body).await,
+            CrudActions::DeleteOne => service.remove_one(request).await,
+            CrudActions::RecoverOne => service.restore_one(request).await,
             // DeleteAll is an action metadata value, not a generated base route.
             CrudActions::DeleteAll => Err(method_not_allowed().into()),
         }

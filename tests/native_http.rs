@@ -553,3 +553,32 @@ async fn partial_service_rejects_unspecified_actions() {
         assert_eq!(error.code, "method-not-allowed");
     }
 }
+
+#[tokio::test]
+async fn erased_service_preserves_overrides_and_unsupported_actions() {
+    use crud::{BaseCrudService, CrudHttpException, CrudRequestInterceptor, NativeCrudService, PreparedCrudRequest};
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    struct ReadOnly;
+    impl BaseCrudService for ReadOnly {
+        async fn get_many(&self, _: PreparedCrudRequest) -> Result<Value, CrudHttpException> {
+            Ok(json!([{"id": 42}]))
+        }
+    }
+
+    struct Controller(Arc<dyn NativeCrudService>);
+    impl crud::CrudController<()> for Controller {
+        type Service = dyn NativeCrudService;
+        fn service(&self) -> &Self::Service { self.0.as_ref() }
+    }
+
+    let controller = Controller(Arc::new(ReadOnly));
+    let service = crud::CrudController::<()>::service(&controller);
+    let options: MergedCrudOptions = CrudOptions::new(ModelOptions::new("Item")).into();
+    let request = || CrudRequestInterceptor::prepare(
+        &Default::default(), None, &options, CrudActions::ReadAll, None,
+    ).unwrap();
+    assert_eq!(service.fetch_many(request()).await.unwrap(), json!([{"id": 42}]));
+    assert_eq!(service.remove_one(request()).await.unwrap_err().status, 405);
+}
