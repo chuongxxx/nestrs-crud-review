@@ -371,7 +371,8 @@ where
                 CrudActions::ReplaceOne => options.dto.replace.as_deref(),
                 _ => None,
             }.and_then(schema);
-            let response = options.serialize.by_action(action)
+            let response = options.swagger_responses.by_action(action)
+                .or_else(|| options.serialize.by_action(action))
                 .and_then(|target| target.type_name()).and_then(schema);
             if request.is_none() && response.is_none() {
                 return None;
@@ -672,6 +673,7 @@ impl CrudRoutesFactory {
                                     return failure(create_crud_bad_request_exception().into());
                                 }
                             };
+                            let transform = prepared.parsed.classTransformOptions.clone();
                             let output = match callback {
                                 Some(callback) => callback(context_id, prepared, body).await,
                                 None => execute(context_id, action, prepared, body)
@@ -679,7 +681,12 @@ impl CrudRoutesFactory {
                                     .map_err(Into::into),
                             };
                             match output {
-                                Ok(value) => from_json(value)?.into_native_response(),
+                                Ok(value) => {
+                                    let value = crate::CrudResponseInterceptor::serialize_for_request(
+                                        &options, action, value, transform.as_ref(),
+                                    ).map_err(|_| "Invalid CRUD response or transform options".to_owned())?;
+                                    from_json(value)?.into_native_response()
+                                }
                                 Err(error) => failure(error),
                             }
                         })
@@ -768,4 +775,114 @@ fn native_openapi_preserves_the_declared_page_response() {
     };
     let doc: Value = serde_json::from_str(raw).unwrap();
     assert_eq!(doc["response"]["name"], "Page");
+
+    fn separate_envelope() -> MergedCrudOptions {
+        let mut config = options();
+        config.swagger_responses.get_many = config.serialize.get_many.take();
+        config.serialize.get_many = Some(crate::SerializeTarget::Type("items::Row".into()));
+        config
+    }
+    let typed = NativeCrudResource::<Pages, _>::new(separate_envelope, |_, _, _, _| async {
+        Ok::<Value, CrudHttpException>(Value::Null)
+    });
+    let typed_entries = typed.metadata();
+    let nest_common::MetadataValue::String(typed_raw) = &typed_entries[0].value else {
+        panic!("expected envelope metadata");
+    };
+    assert_eq!(typed_raw, raw);
+}
+
+#[cfg(test)]
+mod response_tests {
+    use crate::{
+        BaseRouteName, CrudActions, CrudOptions, CrudRoutesFactory, MergedCrudOptions,
+        ModelOptions, ParamOption, SerializeTarget,
+    };
+    use nest_common::{HttpRequest, HttpResponse, HttpValue, contracts::json_value::to_json};
+    use nest_core::injector::instance_wrapper::ContextId;
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(class_transformer::TransformDto)]
+    #[allow(dead_code)]
+    struct Item {
+        #[expose]
+        id: u32,
+        #[expose(name = "displayName")]
+        display_name: Option<String>,
+        #[expose]
+        absent: Option<bool>,
+        #[expose(groups = ["staff"])]
+        notes: String,
+        #[exclude]
+        secret: String,
+    }
+
+    #[tokio::test]
+    async fn generated_handlers_transform_rows_lists_and_pages_per_request() {
+        Item::register_transformer_metadata();
+        let mut options = CrudOptions::new(ModelOptions::new("Item"));
+        options
+            .params
+            .insert("id".into(), ParamOption::primary_number("id"));
+        options.routes.only = vec![BaseRouteName::GetOneBase, BaseRouteName::GetManyBase];
+        options.class_transform_options = Some(json!({"excludeExtraneousValues": true}));
+        options.serialize.get = Some(SerializeTarget::Type(std::any::type_name::<Item>().into()));
+        let mut options: MergedCrudOptions = options.into();
+        options.auth.groups = Some(Arc::new(|actor| {
+            if actor["staff"] == true {
+                vec!["staff".into()]
+            } else {
+                vec![]
+            }
+        }));
+        for staff in [false, true, false] {
+            for page in [true, false] {
+                let factory = CrudRoutesFactory::from_merged("ItemController", options.clone());
+                let routes = factory.native_routes(
+                    move |action, _, _| async move {
+                        let row = json!({"id":1,"displayName":null,"secret":"hidden","extra":1,"notes":"staff"});
+                        Ok(match action {
+                            CrudActions::ReadOne => row,
+                            _ if page => json!({"data":[row],"count":1,"page":1,"pageCount":2,"total":2,"extra":5}),
+                            _ => json!([row]),
+                        })
+                    },
+                    move |_| Some(json!({"staff":staff})),
+                );
+                assert_eq!(routes.len(), 2);
+                for route in routes {
+                    let single = route.path == ["/:id"];
+                    let mut request = HttpRequest::new("GET", if single { "/1" } else { "/" });
+                    if single {
+                        request
+                            .params
+                            .insert("id".into(), HttpValue::String("1".into()));
+                    }
+                    let output = (route.targetCallback.handler)(
+                        Arc::new(request),
+                        Arc::new(Mutex::new(HttpResponse::default())),
+                        ContextId::new(),
+                        Vec::new(),
+                    )
+                    .await
+                    .unwrap();
+                    let actual =
+                        to_json(output.as_ref().downcast_ref::<HttpValue>().unwrap()).unwrap();
+                    let mut row = json!({"id":1,"displayName":null});
+                    if staff {
+                        row["notes"] = Value::String("staff".into());
+                    }
+                    let expected = if single {
+                        row
+                    } else if page {
+                        json!({"data":[row],"count":1,"page":1,"pageCount":2,"total":2})
+                    } else {
+                        json!([row])
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
 }
