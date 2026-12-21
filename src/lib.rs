@@ -18,6 +18,7 @@ pub use native_http::{NativeCrudError, native_http_crud_service_resource, Native
 #[cfg(feature = "native-http")]
 #[doc(hidden)]
 pub use native_http::{native_crud_json, native_crud_response_error};
+mod prepared_request;
 pub mod services;
 pub mod types;
 pub mod util;
