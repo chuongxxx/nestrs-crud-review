@@ -2,7 +2,7 @@
 [package]
 edition = "2024"
 name = "nestrs-crud"
-version = "0.2.10"
+version = "0.2.11"
 build = false
 exclude = [
     "target/",
@@ -24,6 +24,7 @@ license = "MIT"
 repository = "https://github.com/nestrust/nestrs-crud"
 
 [features]
+dto-validation = ["dep:class-transformer", "dep:class-validator"]
 native-http = [
     "dep:nest-core",
     "dep:nest-common",
@@ -50,12 +51,22 @@ path = "tests/native_http.rs"
 name = "request_pipeline"
 path = "tests/request_pipeline.rs"
 
+[dependencies.class-transformer]
+version = "0.1.5"
+package = "nestrs-class-transformer"
+optional = true
+
+[dependencies.class-validator]
+version = "0.1.4"
+package = "nestrs-class-validator"
+optional = true
+
 [dependencies.crud-macros]
 version = "0.1.4"
 package = "nestrs-crud-macros"
 
 [dependencies.crud-request]
-version = "0.2.2"
+version = "0.2.3"
 package = "nestrs-crud-request"
 
 [dependencies.indexmap]
