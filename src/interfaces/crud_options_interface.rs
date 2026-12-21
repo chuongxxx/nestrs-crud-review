@@ -47,6 +47,8 @@ pub type OpenApiModel = fn() -> (String, serde_json::Value);
 
 #[derive(Debug, Clone)]
 pub struct MergedCrudOptions {
+    /// Documented HTTP envelopes, independent of the serialized item DTOs.
+    pub swagger_responses: SerializeOptions,
     pub openapi: std::collections::BTreeMap<&'static str, OpenApiModel>,
     pub model: ModelOptions,
     pub dto: DtoOptions,
@@ -63,6 +65,7 @@ pub struct MergedCrudOptions {
 impl From<CrudOptions> for MergedCrudOptions {
     fn from(value: CrudOptions) -> Self {
         Self {
+            swagger_responses: Default::default(),
             openapi: Default::default(),
             model: value.model,
             dto: value.dto,

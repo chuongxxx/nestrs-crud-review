@@ -187,7 +187,15 @@ impl CrudRoutesFactory {
 
         let model_type = self.options.model.type_name.clone();
         set_default_type(&mut self.options.serialize.get, &model_type);
-        if self.options.serialize.get_many.is_none() {
+        // The synthetic Swagger name has no class-transformer metadata.
+        if self.options.class_transform_options.is_some()
+            || self.options.auth.class_transform_options.is_some()
+            || self.options.auth.groups.is_some()
+        {
+            if self.options.serialize.get_many.is_none() {
+                self.options.serialize.get_many = self.options.serialize.get.clone();
+            }
+        } else if self.options.serialize.get_many.is_none() {
             self.options.serialize.get_many = match &self.options.serialize.get {
                 Some(SerializeTarget::Disabled) => Some(SerializeTarget::Disabled),
                 Some(SerializeTarget::Type(name)) => Some(SerializeTarget::Type(
