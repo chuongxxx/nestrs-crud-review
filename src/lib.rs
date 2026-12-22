@@ -40,3 +40,7 @@ pub use util::*;
 mod base_crud_service;
 #[cfg(feature = "native-http")]
 pub use base_crud_service::{BaseCrudService, CrudRepository};
+#[cfg(feature = "native-http")]
+mod port_crud_service;
+#[cfg(feature = "native-http")]
+pub use port_crud_service::{PortBindings, PortCrudService};

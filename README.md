@@ -145,3 +145,20 @@ The default `NativeCrudService` continues to use `CrudHttpException`. Typed over
 See [the HTTP error integration test](tests/http_errors.rs) for a controller, injected service, override and request validation example.
 
 Partial `NativeCrudService` implementations can implement only the actions they support. Restrict the public routes with `routes.only`. An unimplemented action returns HTTP 405 if invoked.
+
+### Inherited native actions
+
+With `native-http`, override only an action that needs extra behavior.
+Inside an override use e.g. `self.base_get_one(request).await?` to run
+repository selection, storage and presentation once. Calling `get_one` on
+the same service would dispatch back into the override. Authorization
+belongs in repository selection or a guard before the operation.
+
+`PortCrudService::bind(state, parse_key, invalid_input)` connects a typed
+store to a native service. Configure `not_found` and `array_without_limit`
+before the relevant bindings. Supply find/count, lookup and mutation
+functions using the injected state, then call `build()`. The service
+extracts route keys, invokes each supplied DTO decoder, serializes results,
+and maps absent records. Unbound operations including bulk insert return
+405. A multi-row write must be atomic in the underlying store. See the
+tests in `src/port_crud_service.rs` for a complete binding.
