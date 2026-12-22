@@ -9,7 +9,7 @@ type RepositoryFuture<'a, E> =
 // Keep the object-safe repository bridge and the two static contracts in sync.
 // Bulk requests stay typed throughout dispatch.
 macro_rules! operations {
-    ($($method:ident => $action:ident, $call:ident $(($arg:ident: $body:ty))?;)+) => {
+    ($($method:ident, $base:ident => $action:ident, $call:ident $(($arg:ident: $body:ty))?;)+) => {
         /// Borrowed repository. Every native CRUD service with the same error
         /// type can be used without writing a second implementation.
         pub trait CrudRepository<E = CrudHttpException>: Send + Sync {
@@ -25,7 +25,8 @@ macro_rules! operations {
         /// Implement this on the injected adapter. Select an authorized repository
         /// per request, optionally normalize the result, or override individual
         /// actions. Without a repository, non-overridden actions return HTTP 405.
-        /// Overrides are responsible for their own authorization and presentation.
+        /// An override can call the matching base_* method once to run the
+        /// inherited operation, including repository selection and presentation.
         pub trait BaseCrudService<E: From<CrudHttpException> + Send + 'static = CrudHttpException>:
             Send + Sync + 'static
         {
@@ -41,7 +42,13 @@ macro_rules! operations {
                 Ok(value)
             }
 
-            $(fn $method(&self, mut request: PreparedCrudRequest, $($arg: $body)?)
+            $(fn $method(&self, request: PreparedCrudRequest, $($arg: $body)?)
+                -> impl Future<Output = Result<Value, E>> + Send {
+                self.$base(request, $($arg)?)
+            }
+
+            /// Run the inherited operation without dispatching to the override.
+            fn $base(&self, mut request: PreparedCrudRequest, $($arg: $body)?)
                 -> impl Future<Output = Result<Value, E>> + Send {
                 async move {
                     let repo = self.repository(CrudActions::$action, &mut request).await?;
@@ -64,12 +71,12 @@ macro_rules! operations {
 }
 
 operations! {
-    get_many => ReadAll, fetch_many;
-    get_one => ReadOne, fetch_one;
-    create_one => CreateOne, insert_one(body: Value);
-    create_many => CreateMany, insert_many(body: crate::CreateManyDto<Value>);
-    update_one => UpdateOne, patch_one(body: Value);
-    replace_one => ReplaceOne, put_one(body: Value);
-    delete_one => DeleteOne, remove_one;
-    recover_one => RecoverOne, restore_one;
+    get_many, base_get_many => ReadAll, fetch_many;
+    get_one, base_get_one => ReadOne, fetch_one;
+    create_one, base_create_one => CreateOne, insert_one(body: Value);
+    create_many, base_create_many => CreateMany, insert_many(body: crate::CreateManyDto<Value>);
+    update_one, base_update_one => UpdateOne, patch_one(body: Value);
+    replace_one, base_replace_one => ReplaceOne, put_one(body: Value);
+    delete_one, base_delete_one => DeleteOne, remove_one;
+    recover_one, base_recover_one => RecoverOne, restore_one;
 }
